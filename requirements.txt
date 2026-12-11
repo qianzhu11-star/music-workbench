@@ -1,0 +1,5 @@
+# Direct dependencies pinned to the versions verified with Python 3.13 on Windows.
+musicdl==2.13.6
+PyQt5==5.15.11
+requests==2.32.5
+pathvalidate==3.3.1

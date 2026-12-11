@@ -1,0 +1,11 @@
+{
+  "work_dir": "phone",
+  "organized_dir": "music",
+  "library_dirs": ["music", "phone"],
+  "dir_structure": "flat",
+  "is_dark": true,
+  "cookies": {},
+  "quark_cookies": "",
+  "selected_sources": ["KuwoMusicClient", "MiguMusicClient"],
+  "search_timeout": 12
+}
