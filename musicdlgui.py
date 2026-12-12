@@ -1071,7 +1071,11 @@ class MusicdlGUI(QWidget):
             self.label_task_info.setText('正在处理任务，请等待完成后再关闭窗口')
             event.ignore()
         else:
-            self.music_page.shutdown()
+            if not self.music_page.shutdown():
+                self.label_task_info.setText('正在结束歌词请求，请稍候…')
+                QTimer.singleShot(150, self.close)
+                event.ignore()
+                return
             self.player_bar.save_playback()
             self.player_bar.player.shutdown()
             self.schedule_session_save()

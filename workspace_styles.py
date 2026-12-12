@@ -18,6 +18,17 @@ def get_stylesheet(is_dark=False):
         QLabel#trackTitle {{ font-size: 21px; font-weight: bold; }}
         QLabel#eyebrow {{ color: {blue}; font-size: 12px; padding-top: 10px; }}
         QLabel#secondaryLabel {{ color: {muted}; font-size: 12px; }}
+        QLabel#lyricsHeading {{ color: {muted}; font-size: 12px; font-weight: bold; }}
+        QWidget#listeningPanel {{ border-left: 1px solid {border}; }}
+        QWidget#listeningPanel QLabel, QWidget#listeningPanel QWidget {{ border: none; }}
+        QListWidget#lyricsList {{ background: transparent; border: none; padding: 0; outline: none; }}
+        QListWidget#lyricsList::item {{ background: transparent; border: none; padding: 7px 4px; }}
+        QSplitter::handle {{ background: transparent; }}
+        QSplitter::handle:hover {{ background: {selected}; }}
+        QScrollBar:vertical {{ background: transparent; width: 9px; margin: 0; }}
+        QScrollBar::handle:vertical {{ background: {border}; border-radius: 4px; min-height: 24px; }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
         QGroupBox {{ background: {panel}; border: 1px solid {border};
             border-radius: 8px; margin-top: 10px; padding: 10px 8px 4px; }}
         QGroupBox::title {{ subcontrol-origin: margin; left: 12px;

@@ -7,7 +7,7 @@ from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
 from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QLineEdit, QSlider, QComboBox, QTableWidget, QTableWidgetItem,
-                             QHeaderView, QAbstractItemView, QSizePolicy)
+                             QHeaderView, QAbstractItemView, QSizePolicy, QSplitter)
 from mutagen import File as AudioFile
 from components import SortableTableWidgetItem
 from local_library import AUDIO_EXTENSIONS, normalize
@@ -15,6 +15,7 @@ from runtime_paths import resolve_path, portable_path
 from audio_engine import AudioEngine
 from ui_state import read_json, write_json
 from album_art import AlbumArt
+from lyrics_panel import LyricsPanel
 
 
 def clock_text(milliseconds):
@@ -33,16 +34,18 @@ def track_metadata(path):
     else:
         artist, title = '', stem
     duration = 0
+    album = ''
     try:
         audio = AudioFile(path, easy=True)
         if audio is not None:
             title = (audio.get('title') or [title])[0]
             artist = ' / '.join(audio.get('artist') or [artist])
+            album = (audio.get('album') or [''])[0]
             duration = int(audio.info.length * 1000)
     except Exception:
         pass
     return {'path': str(path), 'title': title.strip('_ '), 'artist': artist.strip('_ '),
-            'duration': duration, 'format': Path(path).suffix[1:].upper()}
+            'duration': duration, 'album': album, 'format': Path(path).suffix[1:].upper()}
 
 
 class LibraryScan(QThread):
@@ -224,38 +227,61 @@ class MusicLibraryPage(QWidget):
         self.setObjectName('musicHome')
         outer = QHBoxLayout(self)
         outer.setContentsMargins(12, 25, 12, 12)
-        outer.setSpacing(32)
+        outer.setSpacing(0)
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setOpaqueResize(False)
+        self.splitter.setHandleWidth(14)
+        outer.addWidget(self.splitter)
         self.now_panel = QWidget()
         self.now_panel.setObjectName('listeningPanel')
-        self.now_panel.setFixedWidth(220)
+        self.now_panel.setMinimumWidth(270)
+        self.now_panel.setMaximumWidth(420)
         panel = QVBoxLayout(self.now_panel)
-        panel.setContentsMargins(0, 0, 0, 0)
-        panel.setSpacing(12)
+        panel.setContentsMargins(20, 0, 0, 0)
+        panel.setSpacing(6)
         self.cover = AlbumArt()
-        self.cover.setFixedSize(220, 220)
-        panel.addWidget(self.cover)
+        self.cover.setFixedSize(190, 190)
+        panel.addWidget(self.cover, 0, Qt.AlignHCenter)
         self.playback_label = QLabel('尚未播放')
         self.playback_label.setObjectName('eyebrow')
+        self.playback_label.setAlignment(Qt.AlignCenter)
         panel.addWidget(self.playback_label)
         self.track_title = QLabel('从一首歌开始')
         self.track_title.setObjectName('trackTitle')
         self.track_title.setWordWrap(True)
+        self.track_title.setMaximumHeight(56)
+        self.track_title.setAlignment(Qt.AlignCenter)
         panel.addWidget(self.track_title)
-        self.track_artist = QLabel('双击右侧歌曲，即可聆听')
+        self.track_artist = QLabel('双击左侧歌曲，即可聆听')
         self.track_artist.setObjectName('secondaryLabel')
         self.track_artist.setWordWrap(True)
+        self.track_artist.setAlignment(Qt.AlignCenter)
         panel.addWidget(self.track_artist)
         self.track_details = QLabel('本地曲库 · 顺序播放')
         self.track_details.setObjectName('secondaryLabel')
         self.track_details.setWordWrap(True)
+        self.track_details.setAlignment(Qt.AlignCenter)
         panel.addWidget(self.track_details)
-        panel.addStretch()
-        outer.addWidget(self.now_panel)
+        self.lyrics = LyricsPanel(player.settings)
+        self.lyrics.preferences_changed.connect(player.preferences_changed.emit)
+        self.lyrics.seek_requested.connect(player.player.setPosition)
+        player.player.positionChanged.connect(self.lyrics.set_position)
+        panel.addSpacing(8)
+        panel.addWidget(self.lyrics, 1)
         content = QWidget()
+        self.library_content = content
+        content.setMinimumWidth(420)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
-        outer.addWidget(content, 1)
+        self.splitter.addWidget(content)
+        self.splitter.addWidget(self.now_panel)
+        sidebar_width = max(270, min(420, int(player.settings.get('listening_width', 320))))
+        self.splitter.setSizes([740, sidebar_width])
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.splitterMoved.connect(self.save_splitter)
         heading = QHBoxLayout()
         title = QLabel('我的音乐')
         title.setObjectName('pageTitle')
@@ -304,6 +330,11 @@ class MusicLibraryPage(QWidget):
     def set_dark(self, dark):
         self.cover.dark = dark
         self.cover.update()
+        self.lyrics.set_dark(dark)
+
+    def save_splitter(self, *_):
+        self.player_bar.settings['listening_width'] = self.splitter.sizes()[1]
+        self.player_bar.preferences_changed.emit()
 
     def show_play_state(self, state):
         self.playback_label.setText({QMediaPlayer.PlayingState: '正在聆听', QMediaPlayer.PausedState: '已暂停'}.get(state, '待播放'))
@@ -316,6 +347,7 @@ class MusicLibraryPage(QWidget):
         self.cover.set_track(path, track['title'])
         self.track_title.setToolTip(path)
         self.show_play_state(self.player_bar.player.state())
+        self.lyrics.load_track(track)
 
     def refresh(self):
         if self.worker is not None:
@@ -375,4 +407,5 @@ class MusicLibraryPage(QWidget):
         self.needs_refresh = False
         if self.worker:
             self.worker.requestInterruption()
-            self.worker.wait(3000)
+        lyrics_stopped = self.lyrics.shutdown()
+        return lyrics_stopped and (self.worker is None or not self.worker.isRunning())

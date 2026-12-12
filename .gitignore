@@ -2,6 +2,7 @@
 settings.json
 ui-state.json
 library-cache.json
+lyrics-cache/
 *.tmp
 *.spec
 .packaging-env/

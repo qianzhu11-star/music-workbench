@@ -23,8 +23,8 @@ if __name__ == '__main__':
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
     output = root / 'dist' / 'MusicWorkbench-Windows-x64.zip'
-    excluded_names = {'settings.json', 'ui-state.json', 'startup-error.log', 'self-test.json'}
-    excluded_folders = {'logs', 'backups', 'music', 'phone', '__pycache__'}
+    excluded_names = {'settings.json', 'ui-state.json', 'library-cache.json', 'startup-error.log', 'self-test.json'}
+    excluded_folders = {'logs', 'backups', 'music', 'phone', 'lyrics-cache', '__pycache__'}
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for file in sorted(bundle.rglob('*')):
             if not file.is_file(): continue

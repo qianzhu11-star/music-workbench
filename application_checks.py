@@ -134,16 +134,35 @@ def run_checks(report_path):
                 stream.setsampwidth(2)
                 stream.setframerate(44100)
                 stream.writeframes(b'\0\0' * 44100 * 4)
+            lyric_fixture = '[00:00.00]测试第一句\n[00:00.80]测试第二句\n[00:01.40]测试第三句\n[00:02.00]测试第四句\n[00:03.00]测试第五句\n[00:03.60]测试第六句'
+            audio.with_suffix('.lrc').write_text(lyric_fixture, encoding='utf-8-sig')
             assert track_metadata(str(audio))['duration'] >= 3900
             w.player_bar.player.setMuted(True)
             w.player_bar.set_queue([str(audio)])
             assert w.music_page.track_title.text() == '测试音频'
             assert w.music_page.track_artist.text() == '测试歌手'
+            lyrics = w.music_page.lyrics
+            assert lyrics.document.synced and len(lyrics.document.lines) == 6
+            assert lyrics.worker is None and not lyrics.debounce.isActive()
             wait_for(lambda: w.player_bar.player.position() > 100 or w.player_bar.player.error() != QMediaPlayer.NoError)
             assert w.player_bar.player.error() == QMediaPlayer.NoError, w.player_bar.player.errorString()
             assert w.player_bar.player.duration() >= 3900
             w.player_bar.toggle_play()
             assert w.player_bar.player.state() == QMediaPlayer.PausedState
+            lyrics.set_position(2100)
+            assert lyrics.active == 3
+            lyrics.set_position(900)
+            assert lyrics.active == 1
+            lyrics.adjust_offset(500)
+            assert lyrics.active == 2
+            lyrics.load_track(track_metadata(str(audio)))
+            assert lyrics.offset == 500
+            sought = []
+            lyrics.seek_requested.connect(sought.append)
+            lyrics.seek_line(lyrics.list.item(3))
+            assert sought[-1] == 1500
+            lyrics.adjust_offset(-500)
+            report['checks'].append('local LRC priority, timed highlight, backward seek and persisted offset verified')
             import av
             from fractions import Fraction
             flac = music / '测试歌手-无损测试.flac'
@@ -170,9 +189,11 @@ def run_checks(report_path):
             picture.type, picture.mime, picture.data = 3, 'image/png', bytes(cover_buffer.data())
             tagged = FLAC(str(flac))
             tagged.add_picture(picture)
+            tagged['lyrics'] = [lyric_fixture]
             tagged.save()
             w.player_bar.set_queue([str(flac)])
             assert w.music_page.cover.pixmap and w.music_page.cover.pixmap.width() <= 440
+            assert lyrics.document.synced and lyrics.result['source'] == '歌曲内嵌歌词'
             report['checks'].append('current-track embedded art decoded at bounded size without library cover scanning')
             wait_for(lambda: w.player_bar.player.position() > 100 or w.player_bar.player.error() != QMediaPlayer.NoError)
             assert w.player_bar.player.error() == QMediaPlayer.NoError, w.player_bar.player.errorString()
@@ -188,7 +209,63 @@ def run_checks(report_path):
             w.tabs.setCurrentIndex(0)
             w.resize(1100, 880)
             app.processEvents()
+            assert w.music_page.library_content.x() < w.music_page.now_panel.x()
+            assert lyrics.height() >= 180
+            lyrics.set_position(2100)
             w.grab().save(str(report_path.with_name('music-library.png')))
+            w.resize(1000, 760)
+            app.processEvents()
+            assert lyrics.list.height() >= 100
+            w.grab().save(str(report_path.with_name('music-library-small.png')))
+            w.toggle_theme()
+            app.processEvents()
+            w.grab().save(str(report_path.with_name('music-library-dark.png')))
+            w.toggle_theme()
+            lyrics.online_action.setChecked(False)
+            assert read_json(root / 'settings.json')['lyrics_online'] is False
+            from lyrics_panel import LyricsPanel
+            test_track = {**track_metadata(str(flac)), 'path': str(music / 'online-fixture.mp3')}
+            fixture_result = {'text': lyric_fixture, 'source': 'offline mock provider'}
+            with patch.object(lyrics.providers, 'search', return_value=fixture_result):
+                lyrics.track = test_track
+                lyrics.queue_search(test_track)
+                wait_for(lambda: lyrics.result.get('source') == 'offline mock provider' and lyrics.worker is None)
+            restored_lyrics = LyricsPanel(w.settings)
+            restored_lyrics.load_track(test_track)
+            assert restored_lyrics.result['source'] == 'offline mock provider'
+            assert restored_lyrics.worker is None and not restored_lyrics.debounce.isActive()
+            assert restored_lyrics.shutdown()
+            restored_lyrics.deleteLater()
+            old_generation = lyrics.generation
+            lyrics.load_track(track_metadata(str(audio)))
+            lyrics.accept_result(old_generation, {'text': '[00:00]错误歌词', 'source': 'stale'})
+            assert lyrics.result['source'] == '同名歌词文件'
+            imported = root / 'imported.lrc'
+            imported.write_text('[00:00]手动测试一\n[00:02]手动测试二', encoding='utf-8')
+            lyrics.import_path(imported)
+            lyrics.load_track(track_metadata(str(audio)))
+            assert lyrics.result.get('manual') and lyrics.document.lines[0] == '手动测试一'
+            def slow_provider(track, cancelled):
+                time.sleep(.15)
+                return {'text': '[00:00]过期测试一\n[00:01]过期测试二', 'source': 'stale worker'}
+            with patch.object(lyrics.providers, 'search', side_effect=slow_provider):
+                lyrics.queue_search(test_track)
+                wait_for(lambda: lyrics.worker is not None and lyrics.worker.isRunning())
+                lyrics.load_track(track_metadata(str(audio)))
+                wait_for(lambda: lyrics.worker is None)
+                assert lyrics.result.get('manual') and lyrics.result['source'] == '手动导入'
+                lyrics.queue_search(test_track)
+                wait_for(lambda: lyrics.worker is not None and lyrics.worker.isRunning())
+                assert not lyrics.shutdown()
+                wait_for(lambda: lyrics.worker is None)
+                assert lyrics.pending is None and not lyrics.debounce.isActive()
+            lyrics.load_track(test_track)
+            with patch.object(lyrics.providers, 'search', return_value={'error': '模拟网络不可用'}):
+                lyrics.queue_search(test_track)
+                wait_for(lambda: lyrics.status.text() == '模拟网络不可用' and lyrics.worker is None)
+            assert lyrics.cache.get(test_track)['source'] == 'offline mock provider'
+            report['checks'].append('real background worker cancellation on rapid track changes and close; transient network failure preserves cache')
+            report['checks'].append('left library/right lyrics at both sizes and themes; mock online cache, import, stale-response rejection and offline switch verified')
             report['checks'].append('library scans metadata and exposes playback in separate tab')
             wait_for(lambda: w.local_match_worker is None)
             w.close()
