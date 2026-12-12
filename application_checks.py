@@ -48,6 +48,9 @@ def run_checks(report_path):
             logger.get_log_directory = lambda: str(log_dir)
             w = musicdlgui.MusicdlGUI()
             w.show()
+            assert w.tabs.currentIndex() == 0 and w.tabs.tabText(0) == '我的音乐'
+            from PyQt5.QtWidgets import QPushButton
+            assert all('foobar' not in button.text().lower() for button in w.findChildren(QPushButton))
             w.check_boxes[1].setChecked(False)
             w.search_limit.setCurrentIndex(1)
             saved = read_json(root / 'settings.json')
@@ -69,6 +72,8 @@ def run_checks(report_path):
             w.close()
             w = musicdlgui.MusicdlGUI()
             w.show()
+            assert w.tabs.currentIndex() == 0
+            w.tabs.setCurrentIndex(1)
             assert not w.check_boxes[1].isChecked()
             assert w.results_restored and w.checked_keys() == {song_key(song)}
             with patch.object(w, 'search') as refresh:
@@ -148,7 +153,7 @@ def run_checks(report_path):
             w.music_page.refresh()
             wait_for(lambda: w.music_page.worker is None)
             assert w.music_page.table.rowCount() == 2
-            w.tabs.setCurrentIndex(1)
+            w.tabs.setCurrentIndex(0)
             w.resize(1100, 880)
             app.processEvents()
             w.grab().save(str(report_path.with_name('music-library.png')))

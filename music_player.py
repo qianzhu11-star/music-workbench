@@ -1,19 +1,19 @@
-"""Integrated local library and Qt playback; optional external foobar2000 handoff."""
+"""Integrated local library and playback."""
 import os
 import random
-import subprocess
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
 from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QLineEdit, QSlider, QComboBox, QTableWidget, QTableWidgetItem,
-                             QHeaderView, QAbstractItemView, QFileDialog)
+                             QHeaderView, QAbstractItemView)
 from mutagen import File as AudioFile
 from components import SortableTableWidgetItem
 from local_library import AUDIO_EXTENSIONS, normalize
 from runtime_paths import resolve_path, portable_path
 from audio_engine import AudioEngine
+from ui_state import read_json, write_json
 
 
 def clock_text(milliseconds):
@@ -46,21 +46,34 @@ def track_metadata(path):
 
 class LibraryScan(QThread):
     ready = pyqtSignal(list)
+    cache_ready = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, directory):
+    def __init__(self, directory, cache=None):
         super().__init__()
         self.directory = directory
+        self.cache = cache or {}
 
     def run(self):
         try:
             tracks = []
+            updated_cache = {}
             for root, directories, files in os.walk(self.directory):
                 directories[:] = [name for name in directories if not name.startswith('.') and name not in {'backups', 'build', 'dist', 'logs'}]
                 for filename in files:
                     if self.isInterruptionRequested(): return
                     if Path(filename).suffix.lower() in AUDIO_EXTENSIONS:
-                        tracks.append(track_metadata(os.path.join(root, filename)))
+                        path = os.path.join(root, filename)
+                        try:
+                            stat = os.stat(path)
+                        except OSError:
+                            continue
+                        signature = [stat.st_mtime_ns, stat.st_size]
+                        previous = self.cache.get(path, {})
+                        track = previous['track'] if previous.get('signature') == signature else track_metadata(path)
+                        tracks.append(track)
+                        updated_cache[path] = {'signature': signature, 'track': track}
+            self.cache_ready.emit(updated_cache)
             self.ready.emit(sorted(tracks, key=lambda row: (row['artist'].casefold(), row['title'].casefold())))
         except Exception as error:
             self.failed.emit(str(error))
@@ -78,7 +91,7 @@ class PlayerBar(QWidget):
         self.setObjectName('playerBar')
         self.setMaximumHeight(112)
         self.player = AudioEngine(self)
-        self.player.setNotifyInterval(200)
+        self.player.setNotifyInterval(500)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 8, 12, 8)
         outer.setSpacing(5)
@@ -90,9 +103,6 @@ class PlayerBar(QWidget):
         self.mode.addItems(['顺序播放', '单曲循环', '随机播放'])
         self.mode.setCurrentIndex(max(0, min(int(settings.get('play_mode', 0)), 2)))
         top.addWidget(self.mode)
-        self.foobar_button = QPushButton('用 foobar2000 打开')
-        self.foobar_button.clicked.connect(self.open_foobar)
-        top.addWidget(self.foobar_button)
         outer.addLayout(top)
         row = QHBoxLayout()
         self.previous_button = QPushButton('上一首')
@@ -175,7 +185,7 @@ class PlayerBar(QWidget):
 
     def playback_error(self, error):
         if error:
-            self.now_playing.setText('此文件内置解码未成功 · 可用 foobar2000 打开')
+            self.now_playing.setText('此文件播放失败 · 请检查文件是否完整')
             self.now_playing.setToolTip(self.player.errorString())
 
     def update_position(self, position):
@@ -191,23 +201,6 @@ class PlayerBar(QWidget):
         self.settings['play_mode'] = value
         self.preferences_changed.emit()
 
-    def open_foobar(self):
-        if not self.queue:
-            self.now_playing.setText('先在“我的音乐”选一首歌，再用 foobar2000 打开')
-            return
-        configured = self.settings.get('foobar_path')
-        executable = resolve_path(configured) if configured else ''
-        if not os.path.isfile(executable):
-            executable, _ = QFileDialog.getOpenFileName(self, '选择 foobar2000.exe（仅需一次）', '', 'foobar2000 (foobar2000.exe)')
-            if not executable: return
-            self.settings['foobar_path'] = portable_path(executable)
-            self.preferences_changed.emit()
-        self.player.pause()
-        try:
-            subprocess.Popen([executable, self.queue[self.index]])
-        except OSError as error:
-            self.now_playing.setText(f'foobar2000 未能启动：{error}')
-
     def save_playback(self):
         if self.queue:
             self.settings['last_track'] = portable_path(self.queue[self.index])
@@ -222,6 +215,8 @@ class MusicLibraryPage(QWidget):
         self.tracks = []
         self.worker = None
         self.needs_refresh = False
+        self.cache_file = Path(resolve_path('library-cache.json'))
+        self.cache = read_json(self.cache_file)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
         toolbar = QHBoxLayout()
@@ -258,11 +253,20 @@ class MusicLibraryPage(QWidget):
             self.needs_refresh = True
             return
         self.refresh_button.setEnabled(False)
-        self.worker = LibraryScan(self.directory)
+        self.worker = LibraryScan(self.directory, self.cache)
+        self.worker.cache_ready.connect(self.update_cache)
         self.worker.ready.connect(self.accept_tracks)
         self.worker.failed.connect(lambda error: self.summary.setText(f'曲库读取失败：{error}'))
         self.worker.finished.connect(self.scan_finished)
         self.worker.start()
+
+    def update_cache(self, cache):
+        if cache != self.cache:
+            self.cache = cache
+            try:
+                write_json(self.cache_file, cache)
+            except OSError:
+                pass
 
     def scan_finished(self):
         self.worker = None

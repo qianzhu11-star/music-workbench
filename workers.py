@@ -17,7 +17,7 @@ from collections import deque
 from types import SimpleNamespace
 from PyQt5.QtCore import QThread, pyqtSignal
 from search_backend import search_source
-from musicdl.modules.utils.misc import sanitize_filepath
+from pathvalidate import sanitize_filepath
 from logger import log_info, log_error, log_exception, log_debug
 from library_store import archive_copy
 
@@ -60,7 +60,8 @@ class SearchWorker(QThread):
                     while pending or active:
                         if self.isInterruptionRequested():
                             break
-                        while pending and len(active) < 3:
+                        parallelism = max(1, min(3, int(self.settings.get('search_parallelism', 2))))
+                        while pending and len(active) < parallelism:
                             source = pending.popleft()
                             receiver, sender = context.Pipe(duplex=False)
                             process = context.Process(target=search_source,
@@ -95,7 +96,7 @@ class SearchWorker(QThread):
                                     self.finished_sig.emit(source, message[1])
                                 else:
                                     self.error_sig.emit(source, message[1])
-                        self.msleep(25)
+                        self.msleep(60)
                 finally:
                     for process, receiver, _ in active.values():
                         self._close_process(process, receiver)

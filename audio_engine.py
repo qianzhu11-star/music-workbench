@@ -1,11 +1,13 @@
 """Qt playback with a PyAV PCM fallback for missing Windows codecs (notably FLAC)."""
 from pathlib import Path
-from PyQt5.QtCore import QObject, QThread, QTimer, QBuffer, QIODevice, pyqtSignal
+import os
+import tempfile
+from PyQt5.QtCore import QObject, QThread, QTimer, QFile, QIODevice, pyqtSignal
 from PyQt5.QtMultimedia import QMediaPlayer, QAudio, QAudioFormat, QAudioOutput
 
 
 class DecodeAudio(QThread):
-    ready = pyqtSignal(int, bytes)
+    ready = pyqtSignal(int, str, int)
     failed = pyqtSignal(int, str)
 
     def __init__(self, generation, path):
@@ -13,10 +15,12 @@ class DecodeAudio(QThread):
         self.generation, self.path = generation, path
 
     def run(self):
+        temporary = None
         try:
             import av
-            pcm = bytearray()
-            with av.open(self.path) as container:
+            handle, temporary = tempfile.mkstemp(prefix='music-pcm-', suffix='.pcm')
+            size = 0
+            with os.fdopen(handle, 'wb') as output, av.open(self.path) as container:
                 resampler = av.AudioResampler(format='s16', layout='stereo', rate=44100)
                 for packet in container.demux(audio=0):
                     if self.isInterruptionRequested(): return
@@ -28,15 +32,22 @@ class DecodeAudio(QThread):
                         continue
                     for frame in frames:
                         for decoded in resampler.resample(frame):
-                            pcm.extend(bytes(decoded.planes[0])[:decoded.samples * 4])
-                    if len(pcm) > 512 * 1024 * 1024:
-                        raise ValueError('音频过长，请用 foobar2000 打开')
+                            data = bytes(decoded.planes[0])[:decoded.samples * 4]
+                            output.write(data)
+                            size += len(data)
                 for decoded in resampler.resample(None):
-                    pcm.extend(bytes(decoded.planes[0])[:decoded.samples * 4])
-            if not pcm: raise ValueError('没有可播放的音频流')
-            if not self.isInterruptionRequested(): self.ready.emit(self.generation, bytes(pcm))
+                    data = bytes(decoded.planes[0])[:decoded.samples * 4]
+                    output.write(data)
+                    size += len(data)
+            if not size: raise ValueError('没有可播放的音频流')
+            if not self.isInterruptionRequested():
+                self.ready.emit(self.generation, temporary, size * 1000 // 176400)
+                temporary = None
         except Exception as error:
             self.failed.emit(self.generation, str(error))
+        finally:
+            if temporary:
+                Path(temporary).unlink(missing_ok=True)
 
 
 class AudioEngine(QObject):
@@ -60,13 +71,14 @@ class AudioEngine(QObject):
         self.workers = []
         self.audio = None
         self.buffer = None
+        self.pcm_path = None
         self.requested = False
         self._state = QMediaPlayer.StoppedState
         self._volume, self._muted = 60, False
         self._error, self._message = QMediaPlayer.NoError, ''
         self._duration, self.offset, self.pending_seek = 0, 0, 0
         self.timer = QTimer(self)
-        self.timer.setInterval(100)
+        self.timer.setInterval(250)
         self.timer.timeout.connect(lambda: self.positionChanged.emit(self.position()))
 
     def setNotifyInterval(self, value):
@@ -79,7 +91,7 @@ class AudioEngine(QObject):
         self.mode = 'switching'
         self.qt.stop()
         if self.audio: self.audio.stop()
-        if self.buffer: self.buffer.close()
+        self.release_pcm()
         self.timer.stop()
         self.buffer = None
         self._duration = self.offset = self.pending_seek = 0
@@ -105,6 +117,7 @@ class AudioEngine(QObject):
         self.requested = False
         if self.mode == 'qt': self.qt.pause()
         elif self.audio: self.audio.suspend()
+        self.timer.stop()
         self.set_state(QMediaPlayer.PausedState)
 
     def stop(self):
@@ -140,11 +153,26 @@ class AudioEngine(QObject):
         self.workers.append(worker)
         worker.ready.connect(self.accept_pcm)
         worker.failed.connect(lambda generation, message: self.fail(message) if generation == self.generation else None)
-        worker.finished.connect(lambda: self.workers.remove(worker) if worker in self.workers else None)
+        worker.finished.connect(lambda: self.release_worker(worker))
         worker.start()
 
-    def accept_pcm(self, generation, pcm):
-        if generation != self.generation: return
+    def release_worker(self, worker):
+        if worker in self.workers: self.workers.remove(worker)
+        worker.deleteLater()
+
+    def release_pcm(self):
+        if self.buffer:
+            self.buffer.close()
+            self.buffer.deleteLater()
+            self.buffer = None
+        if self.pcm_path:
+            Path(self.pcm_path).unlink(missing_ok=True)
+            self.pcm_path = None
+
+    def accept_pcm(self, generation, path, duration):
+        if generation != self.generation:
+            Path(path).unlink(missing_ok=True)
+            return
         if self.audio:
             self.audio.stop()
             self.audio.deleteLater()
@@ -158,11 +186,15 @@ class AudioEngine(QObject):
         self.audio = QAudioOutput(format, self)
         self.audio.setVolume(0 if self._muted else self._volume / 100)
         self.audio.stateChanged.connect(self.pcm_state)
-        self.buffer = QBuffer(self)
-        self.buffer.setData(pcm)
-        self.buffer.open(QIODevice.ReadOnly)
+        self.release_pcm()
+        self.pcm_path = path
+        self.buffer = QFile(path, self)
+        if not self.buffer.open(QIODevice.ReadOnly):
+            self.fail('无法读取播放缓存')
+            self.release_pcm()
+            return
         self.mode = 'pcm'
-        self._duration = len(pcm) * 1000 // 176400
+        self._duration = duration
         self.durationChanged.emit(self._duration)
         self.mediaStatusChanged.emit(QMediaPlayer.LoadedMedia)
         if self.requested: self.play()
@@ -228,5 +260,7 @@ class AudioEngine(QObject):
 
     def shutdown(self):
         self.stop()
+        self.generation += 1
         for worker in list(self.workers): worker.requestInterruption()
         for worker in list(self.workers): worker.wait(3000)
+        self.release_pcm()

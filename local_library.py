@@ -47,7 +47,9 @@ class LocalLibrary:
         for directory in self.directories:
             if not os.path.isdir(directory):
                 continue
-            for root, _, files in os.walk(directory):
+            for root, folders, files in os.walk(directory):
+                folders[:] = [name for name in folders if not name.startswith('.') and name not in
+                              {'backups', 'build', 'dist', 'logs', '_internal', '__pycache__', 'node_modules'}]
                 for filename in files:
                     if os.path.splitext(filename)[1].casefold() not in AUDIO_EXTENSIONS:
                         continue

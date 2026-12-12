@@ -1,6 +1,7 @@
 # Private state, music and local Python environment must never be uploaded.
 settings.json
 ui-state.json
+library-cache.json
 *.tmp
 *.spec
 .packaging-env/

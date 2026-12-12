@@ -28,7 +28,8 @@ def default_settings():
 
 def portable_settings(settings):
     result = dict(settings)
-    for key in ('work_dir', 'organized_dir', 'foobar_path', 'last_track'):
+    result.pop('foobar_path', None)
+    for key in ('work_dir', 'organized_dir', 'last_track'):
         if result.get(key): result[key] = portable_path(result[key])
     if 'library_dirs' in result:
         result['library_dirs'] = [portable_path(path) for path in result['library_dirs']]

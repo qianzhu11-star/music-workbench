@@ -19,9 +19,8 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QCheckBox, QTableWidget, QTableWidgetItem, QProgressBar, QMenu,
                              QMessageBox, QHeaderView, QAbstractItemView,
                              QGridLayout, QDialog, QListWidget, QListWidgetItem, QShortcut, QSizePolicy, QComboBox, QTabWidget)
-from musicdl.modules.utils.misc import IOUtils, sanitize_filepath
-
-touchdir = IOUtils.touchdir
+def touchdir(directory):
+    os.makedirs(directory, exist_ok=True)
 
 # Import custom modules
 from workspace_styles import get_stylesheet
@@ -128,7 +127,8 @@ class MusicdlGUI(QWidget):
         self.player_bar = PlayerBar(self.settings, self)
         library_dir = resolve_path(self.settings.get('organized_dir') or self.library_directories()[0])
         self.music_page = MusicLibraryPage(self.player_bar, library_dir)
-        self.tabs.addTab(self.music_page, '我的音乐')
+        self.tabs.insertTab(0, self.music_page, '我的音乐')
+        self.tabs.setCurrentIndex(0)
         main_layout.addWidget(self.tabs, 1)
         main_layout.addWidget(self.player_bar)
         
