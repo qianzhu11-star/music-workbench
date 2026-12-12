@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QLabel, QLineEdit, QPushButton,
                              QCheckBox, QTableWidget, QTableWidgetItem, QProgressBar, QMenu,
                              QMessageBox, QHeaderView, QAbstractItemView,
-                             QGridLayout, QDialog, QListWidget, QListWidgetItem, QShortcut, QSizePolicy, QComboBox, QTabWidget)
+                             QGridLayout, QDialog, QListWidget, QListWidgetItem, QShortcut, QSizePolicy, QComboBox, QTabWidget, QButtonGroup)
 def touchdir(directory):
     os.makedirs(directory, exist_ok=True)
 
@@ -92,7 +92,7 @@ class MusicdlGUI(QWidget):
         
         # UI Elements
         self.init_ui()
-        self.lineedit_keyword.setFocus()
+        self.music_page.filter.setFocus()
     
     def init_ui(self):
         """Initialize user interface"""
@@ -129,6 +129,10 @@ class MusicdlGUI(QWidget):
         self.music_page = MusicLibraryPage(self.player_bar, library_dir)
         self.tabs.insertTab(0, self.music_page, '我的音乐')
         self.tabs.setCurrentIndex(0)
+        self.tabs.tabBar().hide()
+        self.tabs.currentChanged.connect(self.sync_navigation)
+        self.sync_navigation(0)
+        self.music_page.set_dark(self.is_dark)
         main_layout.addWidget(self.tabs, 1)
         main_layout.addWidget(self.player_bar)
         
@@ -173,23 +177,37 @@ class MusicdlGUI(QWidget):
         """Initialize header section with title and buttons"""
         header_layout = QHBoxLayout()
         header_layout.setSpacing(15)
-        title_label = QLabel('音乐工作台')
-        title_label.setStyleSheet("font-size: 25px; font-weight: bold; color: #6395e6;")
+        title_label = QLabel('MUSIC  /  音乐工作台')
+        title_label.setObjectName('brandLabel')
+        header_layout.addWidget(title_label)
+        header_layout.addSpacing(32)
+        self.navigation = QButtonGroup(self)
+        for index, text in enumerate(('我的音乐', '搜索下载')):
+            button = QPushButton(text)
+            button.setObjectName('navButton')
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda checked, page=index: self.tabs.setCurrentIndex(page))
+            self.navigation.addButton(button, index)
+            header_layout.addWidget(button)
         
         self.button_theme = QPushButton('切换明暗')
         self.button_theme.setCursor(Qt.PointingHandCursor)
-        self.button_theme.setMinimumWidth(150)
+        self.button_theme.setObjectName('quietButton')
         self.button_theme.clicked.connect(self.toggle_theme)
         
         self.button_settings = QPushButton('设置')
         self.button_settings.setCursor(Qt.PointingHandCursor)
-        self.button_settings.setMinimumWidth(130)
+        self.button_settings.setObjectName('quietButton')
         
-        header_layout.addWidget(title_label)
         header_layout.addStretch()
         header_layout.addWidget(self.button_theme)
         header_layout.addWidget(self.button_settings)
         main_layout.addLayout(header_layout)
+
+    def sync_navigation(self, index):
+        self.navigation.button(index).setChecked(True)
+        self.focus_search()
 
     def _init_search_engine_section(self, main_layout):
         """Initialize search engine selection section"""
@@ -404,8 +422,9 @@ class MusicdlGUI(QWidget):
                 self.label_task_info.setText('文件已移动或删除，曲库已刷新')
 
     def focus_search(self):
-        self.lineedit_keyword.setFocus()
-        self.lineedit_keyword.selectAll()
+        field = self.music_page.filter if self.tabs.currentIndex() == 0 else self.lineedit_keyword
+        field.setFocus()
+        field.selectAll()
 
     def update_selection_count(self, *_):
         count = sum(self.results_table.item(row, 0) is not None and
@@ -500,7 +519,7 @@ class MusicdlGUI(QWidget):
         # Detailed task info
         self.label_task_info = QLabel('输入歌名开始 · 本地查找与在线下载都在这里')
         self.label_task_info.setWordWrap(True)
-        self.label_task_info.setStyleSheet("color: #0078d4; font-weight: bold;")
+        self.label_task_info.setStyleSheet("color: #709782; font-weight: bold;")
         bottom_layout.addWidget(self.label_task_info)
         
         progress_layout = QHBoxLayout()
@@ -535,6 +554,7 @@ class MusicdlGUI(QWidget):
         self.settings['is_dark'] = self.is_dark
         self.save_settings()
         self.setStyleSheet(get_stylesheet(self.is_dark))
+        self.music_page.set_dark(self.is_dark)
         log_theme_changed(self.is_dark)
     
     def load_settings(self):
@@ -550,6 +570,8 @@ class MusicdlGUI(QWidget):
             self.settings = default_settings()
         if 'organized_dir' not in self.settings and self.settings.get('library_dirs'):
             self.settings['organized_dir'] = self.settings['library_dirs'][0]
+        if self.settings.get('ui_style') != 'zen':
+            self.settings.update(ui_style='zen', is_dark=False)
         self.settings = portable_settings({**default_settings(), **self.settings})
     
     def save_settings(self):
@@ -577,6 +599,7 @@ class MusicdlGUI(QWidget):
                 # Update theme if changed
                 self.is_dark = self.settings.get('is_dark', False)
                 self.setStyleSheet(get_stylesheet(self.is_dark))
+                self.music_page.set_dark(self.is_dark)
                 # Update status label with directory structure info
                 dir_structure_text = {
                     'flat': 'Flat/扁平',
@@ -877,7 +900,7 @@ class MusicdlGUI(QWidget):
         for source in music_sources:
             display_name = self.source_name(source)
             label = QLabel(f"{display_name} · 搜索中")
-            label.setStyleSheet("color: #0078d4;")
+            label.setStyleSheet("color: #709782;")
             self.source_status_labels[source] = label
             self.status_grid.addWidget(label, row, col)
             col += 1

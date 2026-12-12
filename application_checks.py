@@ -49,6 +49,21 @@ def run_checks(report_path):
             w = musicdlgui.MusicdlGUI()
             w.show()
             assert w.tabs.currentIndex() == 0 and w.tabs.tabText(0) == '我的音乐'
+            assert w.navigation.button(0).isChecked() and w.tabs.tabBar().isHidden()
+            assert not w.is_dark and w.settings['ui_style'] == 'zen'
+            assert w.music_page.table.columnCount() == 3
+            w.navigation.button(1).click()
+            assert w.tabs.currentIndex() == 1
+            w.navigation.button(0).click()
+            w.toggle_theme()
+            assert w.music_page.cover.dark
+            assert read_json(root / 'settings.json')['is_dark']
+            probe = musicdlgui.MusicdlGUI.__new__(musicdlgui.MusicdlGUI)
+            probe.load_settings()
+            assert probe.settings['is_dark']
+            del probe
+            w.toggle_theme()
+            report['checks'].append('zen home, top navigation, compact library and light/dark cover verified')
             from PyQt5.QtWidgets import QPushButton
             assert all('foobar' not in button.text().lower() for button in w.findChildren(QPushButton))
             w.check_boxes[1].setChecked(False)
@@ -122,6 +137,8 @@ def run_checks(report_path):
             assert track_metadata(str(audio))['duration'] >= 3900
             w.player_bar.player.setMuted(True)
             w.player_bar.set_queue([str(audio)])
+            assert w.music_page.track_title.text() == '测试音频'
+            assert w.music_page.track_artist.text() == '测试歌手'
             wait_for(lambda: w.player_bar.player.position() > 100 or w.player_bar.player.error() != QMediaPlayer.NoError)
             assert w.player_bar.player.error() == QMediaPlayer.NoError, w.player_bar.player.errorString()
             assert w.player_bar.player.duration() >= 3900
@@ -141,7 +158,22 @@ def run_checks(report_path):
                     frame.planes[0].update(b'\0' * frame.planes[0].buffer_size)
                     for packet in stream.encode(frame): output.mux(packet)
                 for packet in stream.encode(None): output.mux(packet)
+            from PyQt5.QtCore import QBuffer, QIODevice
+            from PyQt5.QtGui import QImage, QColor
+            from mutagen.flac import FLAC, Picture
+            cover_image = QImage(800, 800, QImage.Format_RGB32)
+            cover_image.fill(QColor('#dce7dc'))
+            cover_buffer = QBuffer()
+            cover_buffer.open(QIODevice.WriteOnly)
+            cover_image.save(cover_buffer, 'PNG')
+            picture = Picture()
+            picture.type, picture.mime, picture.data = 3, 'image/png', bytes(cover_buffer.data())
+            tagged = FLAC(str(flac))
+            tagged.add_picture(picture)
+            tagged.save()
             w.player_bar.set_queue([str(flac)])
+            assert w.music_page.cover.pixmap and w.music_page.cover.pixmap.width() <= 440
+            report['checks'].append('current-track embedded art decoded at bounded size without library cover scanning')
             wait_for(lambda: w.player_bar.player.position() > 100 or w.player_bar.player.error() != QMediaPlayer.NoError)
             assert w.player_bar.player.error() == QMediaPlayer.NoError, w.player_bar.player.errorString()
             assert w.player_bar.player.duration() >= 3900

@@ -22,7 +22,7 @@ def portable_path(value):
 
 def default_settings():
     return {'work_dir': 'phone', 'organized_dir': 'music', 'library_dirs': ['music', 'phone'],
-            'dir_structure': 'flat', 'is_dark': True, 'cookies': {}, 'quark_cookies': '',
+            'dir_structure': 'flat', 'is_dark': False, 'ui_style': 'zen', 'cookies': {}, 'quark_cookies': '',
             'selected_sources': ['KuwoMusicClient', 'MiguMusicClient'], 'search_timeout': 12}
 
 

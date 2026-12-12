@@ -7,13 +7,14 @@ from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
 from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QLineEdit, QSlider, QComboBox, QTableWidget, QTableWidgetItem,
-                             QHeaderView, QAbstractItemView)
+                             QHeaderView, QAbstractItemView, QSizePolicy)
 from mutagen import File as AudioFile
 from components import SortableTableWidgetItem
 from local_library import AUDIO_EXTENSIONS, normalize
 from runtime_paths import resolve_path, portable_path
 from audio_engine import AudioEngine
 from ui_state import read_json, write_json
+from album_art import AlbumArt
 
 
 def clock_text(milliseconds):
@@ -81,6 +82,7 @@ class LibraryScan(QThread):
 
 class PlayerBar(QWidget):
     preferences_changed = pyqtSignal()
+    track_changed = pyqtSignal(str)
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
@@ -98,6 +100,7 @@ class PlayerBar(QWidget):
         top = QHBoxLayout()
         self.now_playing = QLabel('尚未播放 · 到“我的音乐”双击一首歌')
         self.now_playing.setMinimumWidth(150)
+        self.now_playing.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         top.addWidget(self.now_playing, 1)
         self.mode = QComboBox()
         self.mode.addItems(['顺序播放', '单曲循环', '随机播放'])
@@ -154,6 +157,7 @@ class PlayerBar(QWidget):
         self.now_playing.setToolTip(path)
         self.player.setMedia(QMediaContent(QUrl.fromLocalFile(path)))
         self.settings['last_track'] = portable_path(path)
+        self.track_changed.emit(path)
         if autoplay:
             self.resume_position = 0
             self.player.play()
@@ -217,36 +221,101 @@ class MusicLibraryPage(QWidget):
         self.needs_refresh = False
         self.cache_file = Path(resolve_path('library-cache.json'))
         self.cache = read_json(self.cache_file)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 0)
+        self.setObjectName('musicHome')
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(12, 25, 12, 12)
+        outer.setSpacing(32)
+        self.now_panel = QWidget()
+        self.now_panel.setObjectName('listeningPanel')
+        self.now_panel.setFixedWidth(220)
+        panel = QVBoxLayout(self.now_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.setSpacing(12)
+        self.cover = AlbumArt()
+        self.cover.setFixedSize(220, 220)
+        panel.addWidget(self.cover)
+        self.playback_label = QLabel('尚未播放')
+        self.playback_label.setObjectName('eyebrow')
+        panel.addWidget(self.playback_label)
+        self.track_title = QLabel('从一首歌开始')
+        self.track_title.setObjectName('trackTitle')
+        self.track_title.setWordWrap(True)
+        panel.addWidget(self.track_title)
+        self.track_artist = QLabel('双击右侧歌曲，即可聆听')
+        self.track_artist.setObjectName('secondaryLabel')
+        self.track_artist.setWordWrap(True)
+        panel.addWidget(self.track_artist)
+        self.track_details = QLabel('本地曲库 · 顺序播放')
+        self.track_details.setObjectName('secondaryLabel')
+        self.track_details.setWordWrap(True)
+        panel.addWidget(self.track_details)
+        panel.addStretch()
+        outer.addWidget(self.now_panel)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        outer.addWidget(content, 1)
+        heading = QHBoxLayout()
+        title = QLabel('我的音乐')
+        title.setObjectName('pageTitle')
+        heading.addWidget(title)
+        heading.addStretch()
+        self.refresh_button = QPushButton('刷新曲库')
+        self.refresh_button.setObjectName('quietButton')
+        heading.addWidget(self.refresh_button)
+        self.library_play_button = QPushButton('播放选中')
+        self.library_play_button.setObjectName('primaryButton')
+        self.library_play_button.clicked.connect(self.play_selected)
+        heading.addWidget(self.library_play_button)
+        layout.addLayout(heading)
         toolbar = QHBoxLayout()
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText('筛选曲库里的歌名、歌手…')
+        self.filter.setPlaceholderText('在曲库里寻找歌名、歌手…')
         self.filter.setClearButtonEnabled(True)
         toolbar.addWidget(self.filter, 1)
-        self.refresh_button = QPushButton('刷新曲库')
-        toolbar.addWidget(self.refresh_button)
-        play = QPushButton('播放选中')
-        play.setObjectName('primaryButton')
-        play.clicked.connect(self.play_selected)
-        toolbar.addWidget(play)
         layout.addLayout(toolbar)
         self.summary = QLabel('曲库正在加载…')
+        self.summary.setObjectName('secondaryLabel')
         layout.addWidget(self.summary)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(['歌名', '歌手', '格式', '时长'])
+        self.table = QTableWidget(0, 3)
+        self.table.setObjectName('libraryTable')
+        self.table.setHorizontalHeaderLabels(['歌名', '歌手', '时长'])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.setColumnWidth(2, 72)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(37)
-        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        self.table.setAlternatingRowColors(False)
+        self.table.setShowGrid(False)
         self.table.setSortingEnabled(True)
         self.table.cellDoubleClicked.connect(lambda row, column: self.play_selected())
         layout.addWidget(self.table, 1)
         self.filter.textChanged.connect(self.populate)
         self.refresh_button.clicked.connect(self.refresh)
+        player.track_changed.connect(self.show_track)
+        player.player.stateChanged.connect(self.show_play_state)
+        if player.queue:
+            self.show_track(player.queue[player.index])
+
+    def set_dark(self, dark):
+        self.cover.dark = dark
+        self.cover.update()
+
+    def show_play_state(self, state):
+        self.playback_label.setText({QMediaPlayer.PlayingState: '正在聆听', QMediaPlayer.PausedState: '已暂停'}.get(state, '待播放'))
+
+    def show_track(self, path):
+        track = self.cache.get(path, {}).get('track') or track_metadata(path)
+        self.track_title.setText(track['title'])
+        self.track_artist.setText(track['artist'] or '未知歌手')
+        self.track_details.setText(f'{track["format"]} · {clock_text(track["duration"])}')
+        self.cover.set_track(path, track['title'])
+        self.track_title.setToolTip(path)
+        self.show_play_state(self.player_bar.player.state())
 
     def refresh(self):
         if self.worker is not None:
@@ -285,14 +354,15 @@ class MusicLibraryPage(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         for index, track in enumerate(rows):
-            for column, key in enumerate(('title', 'artist', 'format', 'duration')):
+            for column, key in enumerate(('title', 'artist', 'duration')):
                 value = track[key]
                 item = SortableTableWidgetItem(clock_text(value) if key == 'duration' else str(value), value)
                 item.setData(Qt.UserRole, track['path'])
-                item.setToolTip(track['path'])
+                item.setToolTip(track['format'] + ' · ' + track['path'])
                 self.table.setItem(index, column, item)
         self.table.setSortingEnabled(True)
-        self.summary.setText(f'曲库 {len(self.tracks)} 首 · 当前显示 {len(rows)} 首 · 双击播放，下载入库后自动更新')
+        self.summary.setText(f'{len(rows)} 首音乐' if len(rows) == len(self.tracks) else f'找到 {len(rows)} 首 · 曲库共 {len(self.tracks)} 首')
+        self.library_play_button.setEnabled(bool(rows))
 
     def play_selected(self):
         row = self.table.currentRow()
