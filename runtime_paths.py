@@ -1,8 +1,9 @@
 """Resolve all user folders from the project, never from the working directory."""
 import os
+import sys
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 DEFAULT_LIBRARY_DIRS = ('music', 'phone')
 
 
@@ -27,7 +28,7 @@ def default_settings():
 
 def portable_settings(settings):
     result = dict(settings)
-    for key in ('work_dir', 'organized_dir'):
+    for key in ('work_dir', 'organized_dir', 'foobar_path', 'last_track'):
         if result.get(key): result[key] = portable_path(result[key])
     if 'library_dirs' in result:
         result['library_dirs'] = [portable_path(path) for path in result['library_dirs']]

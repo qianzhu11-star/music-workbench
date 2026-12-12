@@ -3,3 +3,4 @@ musicdl==2.13.6
 PyQt5==5.15.11
 requests==2.32.5
 pathvalidate==3.3.1
+mutagen>=1.47,<2

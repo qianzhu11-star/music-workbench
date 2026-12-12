@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QLabel, QLineEdit, QPushButton,
                              QCheckBox, QTableWidget, QTableWidgetItem, QProgressBar, QMenu,
                              QMessageBox, QHeaderView, QAbstractItemView,
-                             QGridLayout, QDialog, QListWidget, QListWidgetItem, QShortcut, QSizePolicy, QComboBox)
+                             QGridLayout, QDialog, QListWidget, QListWidgetItem, QShortcut, QSizePolicy, QComboBox, QTabWidget)
 from musicdl.modules.utils.misc import IOUtils, sanitize_filepath
 
 touchdir = IOUtils.touchdir
@@ -34,7 +34,9 @@ from logger import (setup_logger, log_app_start, log_app_exit, log_search_start,
                    log_settings_saved, log_theme_changed, log_info, log_error)
 from local_library import LocalLibrary
 from library_store import download_filename
-from runtime_paths import resolve_path, portable_settings, default_settings, DEFAULT_LIBRARY_DIRS
+from runtime_paths import resolve_path, portable_settings, default_settings, DEFAULT_LIBRARY_DIRS, APP_DIR
+from ui_state import song_key, read_json, write_json, snapshot_results
+from music_player import PlayerBar, MusicLibraryPage
 
 
 class LocalMatchWorker(QtCore.QThread):
@@ -66,6 +68,11 @@ class MusicdlGUI(QWidget):
         
         # Load settings first
         self.load_settings()
+        self.session_file = APP_DIR / 'ui-state.json'
+        self.session = read_json(self.session_file)
+        self.remembered_checks = set(self.session.get('checked', []))
+        self.results_keyword = self.session.get('keyword', '')
+        self.results_restored = False
         self.local_library = LocalLibrary(self.library_directories())
         self.local_match_worker = None
         self.local_pending_update = False
@@ -75,12 +82,12 @@ class MusicdlGUI(QWidget):
         self.setStyleSheet(get_stylesheet(self.is_dark))
         
         # Initialize
-        self.setWindowTitle('音乐工作台 · 查找与下载')
+        self.setWindowTitle('音乐工作台 · 下载与听歌')
         icon_path = os.path.join(os.path.dirname(__file__), 'icon.ico')
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
         
-        self.setMinimumSize(940, 700)
+        self.setMinimumSize(980, 760)
         self.resize(1120, 860)
         self.initialize()
         
@@ -91,27 +98,39 @@ class MusicdlGUI(QWidget):
     def init_ui(self):
         """Initialize user interface"""
         main_layout = QVBoxLayout()
-        main_layout.setContentsMargins(22, 18, 22, 18)
-        main_layout.setSpacing(10)
+        main_layout.setContentsMargins(18, 12, 18, 12)
+        main_layout.setSpacing(8)
         
         # Header / Title and Settings
         self._init_header(main_layout)
+        self.tabs = QTabWidget()
+        download_page = QWidget()
+        download_layout = QVBoxLayout(download_page)
+        download_layout.setContentsMargins(0, 6, 0, 0)
+        download_layout.setSpacing(6)
         
         # Search Engine Section
-        self._init_search_engine_section(main_layout)
+        self._init_search_engine_section(download_layout)
         
         # Search Status Checklist Section (New)
-        self._init_status_section(main_layout)
+        self._init_status_section(download_layout)
         
         # Keyword Search Section
-        self._init_keyword_section(main_layout)
-        self._init_local_section(main_layout)
+        self._init_keyword_section(download_layout)
+        self._init_local_section(download_layout)
         
         # Table Section
-        self._init_table_section(main_layout)
+        self._init_table_section(download_layout)
         
         # Progress and Status Section
-        self._init_progress_section(main_layout)
+        self._init_progress_section(download_layout)
+        self.tabs.addTab(download_page, '搜索下载')
+        self.player_bar = PlayerBar(self.settings, self)
+        library_dir = resolve_path(self.settings.get('organized_dir') or self.library_directories()[0])
+        self.music_page = MusicLibraryPage(self.player_bar, library_dir)
+        self.tabs.addTab(self.music_page, '我的音乐')
+        main_layout.addWidget(self.tabs, 1)
+        main_layout.addWidget(self.player_bar)
         
         self.setLayout(main_layout)
         
@@ -134,10 +153,21 @@ class MusicdlGUI(QWidget):
         self.local_timer.timeout.connect(self.update_local_results)
         self.lineedit_keyword.textChanged.connect(lambda: self.local_timer.start())
         self.results_table.itemChanged.connect(self.update_selection_count)
+        self.results_table.itemChanged.connect(self.schedule_session_save)
+        self.session_timer = QTimer(self)
+        self.session_timer.setInterval(150)
+        self.session_timer.setSingleShot(True)
+        self.session_timer.timeout.connect(self.save_session)
+        for checkbox in self.check_boxes:
+            checkbox.toggled.connect(self.save_preferences)
+        self.search_limit.currentIndexChanged.connect(self.save_preferences)
+        self.player_bar.preferences_changed.connect(self.save_settings)
         self.search_shortcut = QShortcut(QKeySequence('Ctrl+L'), self)
         self.search_shortcut.activated.connect(self.focus_search)
         self.update_local_results()
         self.update_selection_count()
+        self.restore_session()
+        QTimer.singleShot(0, self.music_page.refresh)
 
     def _init_header(self, main_layout):
         """Initialize header section with title and buttons"""
@@ -164,8 +194,9 @@ class MusicdlGUI(QWidget):
     def _init_search_engine_section(self, main_layout):
         """Initialize search engine selection section"""
         engine_group = QGroupBox('在线来源 · 建议选择 2–3 个')
+        engine_group.setMaximumHeight(65)
         engine_layout = QHBoxLayout()
-        engine_layout.setContentsMargins(15, 20, 15, 15)
+        engine_layout.setContentsMargins(10, 10, 10, 6)
         
         self.src_names = ['QQMusicClient', 'KuwoMusicClient', 'MiguMusicClient', 
                          'QianqianMusicClient', 'KugouMusicClient', 'NeteaseMusicClient']
@@ -188,9 +219,10 @@ class MusicdlGUI(QWidget):
     def _init_status_section(self, main_layout):
         """Initialize search status section"""
         self.status_group = QGroupBox('在线搜索进度')
+        self.status_group.setMaximumHeight(65)
         self.status_group.setVisible(False)  # Hidden by default
         self.status_grid = QGridLayout()
-        self.status_grid.setContentsMargins(15, 15, 15, 15)
+        self.status_grid.setContentsMargins(10, 6, 10, 4)
         self.status_group.setLayout(self.status_grid)
         self.source_status_labels = {}
         main_layout.addWidget(self.status_group)
@@ -202,14 +234,14 @@ class MusicdlGUI(QWidget):
         self.lineedit_keyword = QLineEdit()
         self.lineedit_keyword.setClearButtonEnabled(True)
         self.lineedit_keyword.setPlaceholderText('输入歌名或歌手，按 Enter 先查本地；Ctrl+L 快速输入')
-        self.lineedit_keyword.setFixedHeight(45)  # Slightly taller
+        self.lineedit_keyword.setFixedHeight(38)
         self.button_keyword = QPushButton('查找音乐')
         self.button_keyword.setObjectName('button_keyword')
         self.button_keyword.setCursor(Qt.PointingHandCursor)
-        self.button_keyword.setMinimumWidth(140)  # More width
-        self.button_keyword.setFixedHeight(45)  # Slightly taller
+        self.button_keyword.setMinimumWidth(110)
+        self.button_keyword.setFixedHeight(38)
         self.button_online = QPushButton('直接搜在线')
-        self.button_online.setFixedHeight(45)
+        self.button_online.setFixedHeight(38)
         self.search_limit = QComboBox()
         for seconds in (12, 30, 60):
             self.search_limit.addItem(f'限时 {seconds} 秒', seconds)
@@ -238,29 +270,55 @@ class MusicdlGUI(QWidget):
         return list(dict.fromkeys(roots))
 
     def _init_local_section(self, layout):
-        group = QGroupBox('本地曲库')
+        group = QGroupBox('本地匹配')
         group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         box = QVBoxLayout(group)
         row = QHBoxLayout()
         self.local_summary = QLabel()
         self.local_summary.setWordWrap(True)
         row.addWidget(self.local_summary, 1)
+        self.local_toggle = QPushButton('展开详情')
+        self.local_toggle.setCheckable(True)
+        self.local_toggle.setEnabled(False)
+        self.local_toggle.toggled.connect(self.toggle_local_details)
+        row.addWidget(self.local_toggle)
         refresh = QPushButton('刷新曲库')
         refresh.clicked.connect(self.refresh_library)
         row.addWidget(refresh)
         box.addLayout(row)
+        self.local_details = QWidget()
+        details_layout = QVBoxLayout(self.local_details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setSpacing(4)
         self.local_results = QListWidget()
-        self.local_results.setMaximumHeight(108)
+        self.local_results.setFixedHeight(66)
         self.local_results.itemDoubleClicked.connect(lambda _: self.reveal_local())
         self.local_results.currentItemChanged.connect(self.update_local_locations)
-        box.addWidget(self.local_results)
+        details_layout.addWidget(self.local_results)
         self.local_locations = QComboBox()
         self.local_locations.setToolTip('同一文件的所有存放位置；选择后点击定位')
-        box.addWidget(self.local_locations)
+        details_layout.addWidget(self.local_locations)
+        buttons = QHBoxLayout()
+        local_play = QPushButton('播放这首')
+        local_play.clicked.connect(self.play_local_match)
+        buttons.addWidget(local_play)
+        buttons.addStretch()
         self.reveal_button = QPushButton('定位选中文件')
         self.reveal_button.clicked.connect(self.reveal_local)
-        box.addWidget(self.reveal_button, 0, Qt.AlignRight)
+        buttons.addWidget(self.reveal_button)
+        details_layout.addLayout(buttons)
+        box.addWidget(self.local_details)
+        self.local_details.hide()
         layout.addWidget(group)
+
+    def toggle_local_details(self, expanded):
+        self.local_details.setVisible(expanded)
+        self.local_toggle.setText('收起详情' if expanded else f'展开 {self.local_results.count()} 条')
+
+    def play_local_match(self):
+        path = self.local_locations.currentData()
+        if path:
+            self.player_bar.set_queue([path])
 
     def refresh_library(self):
         self.local_library.directories = tuple(self.library_directories())
@@ -273,6 +331,8 @@ class MusicdlGUI(QWidget):
         self.local_results.hide()
         self.local_locations.hide()
         self.reveal_button.hide()
+        self.local_details.hide()
+        self.local_toggle.setEnabled(False)
         if not query:
             self.local_summary.setText(f'已索引 {len(self.local_library.tracks)} 个文件（含保留副本）· 输入即可区分已整理与待整理')
             return
@@ -319,6 +379,9 @@ class MusicdlGUI(QWidget):
         self.local_results.setVisible(bool(groups))
         self.local_locations.setVisible(bool(groups))
         self.reveal_button.setVisible(bool(groups))
+        self.local_toggle.setEnabled(bool(groups))
+        self.local_toggle.setText('收起详情' if self.local_toggle.isChecked() else f'展开 {len(groups)} 条')
+        self.local_details.setVisible(bool(groups) and self.local_toggle.isChecked())
 
     def update_local_locations(self, current, previous=None):
         self.local_locations.clear()
@@ -349,6 +412,8 @@ class MusicdlGUI(QWidget):
                     self.results_table.item(row, 0).checkState() == Qt.Checked
                     for row in range(self.results_table.rowCount()))
         self.btn_download_selected.setText(f'下载选中（{count}）')
+        if self.results_restored:
+            self.btn_download_selected.setText(f'更新链接并下载（{count}）')
         self.btn_download_selected.setEnabled(count > 0 and not self.download_active)
         self.btn_download_selected.setToolTip('搜索中点击下载，会先停止其他来源的搜索，再下载已选歌曲')
 
@@ -406,6 +471,7 @@ class MusicdlGUI(QWidget):
         
         # Results table
         self.results_table = QTableWidget()
+        self.results_table.setMinimumHeight(150)
         self.results_table.setColumnCount(7)
         self.results_table.setHorizontalHeaderLabels(['选择', '歌手', '歌名', '大小', '时长', '专辑', '来源'])
         self.results_table.verticalHeader().setDefaultSectionSize(42)
@@ -429,7 +495,7 @@ class MusicdlGUI(QWidget):
     def _init_progress_section(self, main_layout):
         """Initialize progress and status section"""
         bottom_layout = QVBoxLayout()
-        bottom_layout.setSpacing(10)
+        bottom_layout.setSpacing(4)
         
         # Detailed task info
         self.label_task_info = QLabel('输入歌名开始 · 本地查找与在线下载都在这里')
@@ -473,7 +539,7 @@ class MusicdlGUI(QWidget):
     
     def load_settings(self):
         """Load settings from JSON file"""
-        self.settings_file = os.path.join(os.path.dirname(__file__), 'settings.json')
+        self.settings_file = str(APP_DIR / 'settings.json')
         try:
             if os.path.exists(self.settings_file):
                 with open(self.settings_file, 'r', encoding='utf-8') as f:
@@ -489,9 +555,8 @@ class MusicdlGUI(QWidget):
     def save_settings(self):
         """Save settings to JSON file"""
         try:
-            self.settings = portable_settings(self.settings)
-            with open(self.settings_file, 'w', encoding='utf-8') as f:
-                json.dump(self.settings, f, indent=2, ensure_ascii=False)
+            self.settings.update(portable_settings(self.settings))
+            write_json(self.settings_file, self.settings)
             log_settings_saved()
         except Exception as e:
             log_error(f'保存设置失败: {str(e)}')
@@ -504,6 +569,9 @@ class MusicdlGUI(QWidget):
             new_settings = dialog.get_settings()
             if new_settings:
                 self.settings.update(new_settings)
+                self.player_bar.settings = self.settings
+                self.music_page.directory = resolve_path(self.settings.get('organized_dir') or self.library_directories()[0])
+                self.music_page.refresh()
                 self.refresh_library()
                 self.save_settings()
                 # Update theme if changed
@@ -531,6 +599,39 @@ class MusicdlGUI(QWidget):
         self.download_active = False
         self.search_active = False
         self.batch_failures = []
+
+    def save_preferences(self, *_):
+        self.settings['selected_sources'] = [cb.property('client_name') for cb in self.check_boxes if cb.isChecked()]
+        self.settings['search_timeout'] = self.search_limit.currentData()
+        self.save_settings()
+
+    def checked_keys(self):
+        return {self.results_table.item(row, 0).data(Qt.UserRole + 1)
+                for row in range(self.results_table.rowCount())
+                if self.results_table.item(row, 0) and self.results_table.item(row, 0).checkState() == Qt.Checked}
+
+    def schedule_session_save(self, *_):
+        present = {self.results_table.item(row, 0).data(Qt.UserRole + 1)
+                   for row in range(self.results_table.rowCount()) if self.results_table.item(row, 0)}
+        self.remembered_checks.difference_update(present)
+        self.remembered_checks.update(self.checked_keys())
+        self.session_timer.start()
+
+    def save_session(self):
+        try:
+            write_json(self.session_file, {'keyword': self.results_keyword,
+                'results': snapshot_results(self.search_results), 'checked': sorted(self.remembered_checks)})
+        except OSError as error:
+            log_error(f'未能保存勾选：{error}')
+
+    def restore_session(self):
+        cached = self.session.get('results')
+        if isinstance(cached, dict) and cached:
+            self.results_restored = True
+            self.lineedit_keyword.setText(self.results_keyword)
+            self.all_aggregated_results = cached
+            self.display_search_results(cached)
+            self.label_task_info.setText('已恢复上次结果与勾选 · 点击下载时会先更新过期链接')
     
     def mouseclick(self, pos):
         """Show context menu on right click"""
@@ -559,6 +660,10 @@ class MusicdlGUI(QWidget):
             return
         record_id = checkbox_item.data(Qt.UserRole)
         song_info = self.music_records.get(record_id)
+        if self.results_restored and song_info:
+            checkbox_item.setCheckState(Qt.Checked)
+            self.download_selected()
+            return
         
         if not song_info:
             QMessageBox.warning(self, 'Warning - 警告', 'Song info not found!\n歌曲信息未找到！')
@@ -643,6 +748,7 @@ class MusicdlGUI(QWidget):
             self.label_task_info.setText(summary + (' · 部分任务未完成，请查看详情' if self.batch_failures else ' · 手机副本和曲库都已保存，无需再整理'))
             self.label_progress_detail.setText('已完成' if not self.batch_failures else '部分或全部失败')
             self.refresh_library()
+            self.music_page.refresh()
             if self.batch_failures:
                 dialog = QMessageBox(QMessageBox.Warning, '有下载或曲库归档未完成',
                     summary + '\n请展开详情查看原因；已下载的原文件会保留，不会因归档失败而删除。', parent=self)
@@ -672,6 +778,15 @@ class MusicdlGUI(QWidget):
         if self.download_active:
             QMessageBox.warning(self, 'Warning - 警告', 'A download is already in progress!\n正在下载中，请稍候！')
             return
+
+        if self.results_restored:
+            keys = self.checked_keys()
+            if not keys: return
+            sources = list(dict.fromkeys(song['source'] for song in self.music_records.values() if song_key(song) in keys))
+            self.pending_batch_download = True
+            self.lineedit_keyword.setText(self.results_keyword)
+            self.search(force_online=True, wanted_keys=keys, forced_sources=sources)
+            return
         
         # Collect all checked songs
         songs_to_download = []
@@ -698,7 +813,7 @@ class MusicdlGUI(QWidget):
         first_song = songs_to_download[0]
         self._start_single_download(first_song)
     
-    def search(self, force_online=False):
+    def search(self, force_online=False, wanted_keys=None, forced_sources=None):
         """Handle search action"""
         if self.search_active or self.download_active:
             return
@@ -708,6 +823,8 @@ class MusicdlGUI(QWidget):
         for cb in self.check_boxes:
             if cb.isChecked():
                 music_sources.append(cb.property('client_name'))
+        if forced_sources:
+            music_sources = forced_sources
         
         # Keyword
         keyword = self.lineedit_keyword.text().strip()
@@ -727,7 +844,13 @@ class MusicdlGUI(QWidget):
         if not music_sources:
             self.label_task_info.setText('请先勾选至少一个在线来源，再搜索')
             return
-        self.settings['selected_sources'] = music_sources
+        if wanted_keys is not None:
+            self.remembered_checks = set(wanted_keys)
+        elif keyword != self.results_keyword:
+            self.remembered_checks.clear()
+        self.results_keyword = keyword
+        self.results_restored = False
+        self.settings['selected_sources'] = [cb.property('client_name') for cb in self.check_boxes if cb.isChecked()]
         self.settings['search_timeout'] = self.search_limit.currentData()
         self.save_settings()
         self.search_active = True
@@ -753,7 +876,7 @@ class MusicdlGUI(QWidget):
         row, col = 0, 0
         for source in music_sources:
             display_name = self.source_name(source)
-            label = QLabel(f"{display_name} · 搜索中…")
+            label = QLabel(f"{display_name} · 搜索中")
             label.setStyleSheet("color: #0078d4;")
             self.source_status_labels[source] = label
             self.status_grid.addWidget(label, row, col)
@@ -804,7 +927,7 @@ class MusicdlGUI(QWidget):
         display_name = self.source_name(source_name)
         label = self.source_status_labels.get(source_name)
         if label:
-            label.setText(f"{display_name} · 未能完成，悬停查看原因")
+            label.setText(f"{display_name} · 未完成")
             label.setToolTip(error_msg)
             label.setStyleSheet("color: #dc3545;")
         self.completed_sources_count += 1
@@ -828,7 +951,7 @@ class MusicdlGUI(QWidget):
 
     def display_search_results(self, search_results):
         """Display search results in table"""
-        checked = {self.results_table.item(row, 0).data(Qt.UserRole + 1)
+        checked = self.remembered_checks | {self.results_table.item(row, 0).data(Qt.UserRole + 1)
                    for row in range(self.results_table.rowCount())
                    if self.results_table.item(row, 0) and self.results_table.item(row, 0).checkState() == Qt.Checked}
         self.search_results = search_results
@@ -890,7 +1013,7 @@ class MusicdlGUI(QWidget):
                 # First column: checkbox (store record_id in data)
                 checkbox_item = QTableWidgetItem()
                 checkbox_item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-                row_key = (source, source_row)
+                row_key = song_key(per_source_search_result)
                 checkbox_item.setCheckState(Qt.Checked if row_key in checked else Qt.Unchecked)
                 checkbox_item.setData(Qt.UserRole + 1, row_key)
                 checkbox_item.setData(Qt.UserRole, record_id)  # Store unique ID
@@ -918,12 +1041,19 @@ class MusicdlGUI(QWidget):
         self.results_table.horizontalHeader().setSortIndicatorShown(True)
         self.results_table.blockSignals(False)
         self.update_selection_count()
+        self.save_session()
 
     def closeEvent(self, event):
         if self.search_active or self.download_active or self.local_match_worker is not None:
             self.label_task_info.setText('正在处理任务，请等待完成后再关闭窗口')
             event.ignore()
         else:
+            self.music_page.shutdown()
+            self.player_bar.save_playback()
+            self.player_bar.player.shutdown()
+            self.schedule_session_save()
+            self.session_timer.stop()
+            self.save_session()
             self.settings['selected_sources'] = [cb.property('client_name') for cb in self.check_boxes if cb.isChecked()]
             self.save_settings()
             event.accept()

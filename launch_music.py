@@ -6,9 +6,16 @@ import traceback
 
 
 if __name__ == '__main__':
-    directory = os.path.dirname(os.path.abspath(__file__))
+    import multiprocessing
+    multiprocessing.freeze_support()
+    directory = os.path.dirname(sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(__file__))
     os.chdir(directory)
     try:
+        if '--self-test' in sys.argv:
+            from application_checks import run_checks
+            index = sys.argv.index('--self-test')
+            report = sys.argv[index + 1] if len(sys.argv) > index + 1 else os.path.join(directory, 'self-test.json')
+            sys.exit(run_checks(report))
         from musicdlgui import main
         main()
     except Exception:

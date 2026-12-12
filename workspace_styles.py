@@ -47,5 +47,10 @@ def get_stylesheet(is_dark=False):
         QTabWidget::pane {{ border: 1px solid {border}; }}
         QTabBar::tab {{ padding: 9px 14px; background: {field}; }}
         QTabBar::tab:selected {{ background: {selected}; }}
+        QWidget#playerBar {{ background: {panel}; border: 1px solid {border}; border-radius: 8px; }}
+        QWidget#playerBar QLabel {{ border: none; background: transparent; }}
+        QSlider::groove:horizontal {{ height: 5px; background: {border}; border-radius: 2px; }}
+        QSlider::sub-page:horizontal {{ background: #238c91; border-radius: 2px; }}
+        QSlider::handle:horizontal {{ width: 12px; margin: -4px 0; background: {accent}; border-radius: 6px; }}
         QToolTip {{ background: {panel}; color: {ink}; border: 1px solid {border}; padding: 5px; }}
     '''
