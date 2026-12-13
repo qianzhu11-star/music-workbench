@@ -3,7 +3,7 @@ from pathlib import Path
 import os
 import tempfile
 from PyQt5.QtCore import QObject, QThread, QTimer, QFile, QIODevice, pyqtSignal
-from PyQt5.QtMultimedia import QMediaPlayer, QAudio, QAudioFormat, QAudioOutput
+from playback_types import Playback as QMediaPlayer, AudioStatus as QAudio
 
 
 class DecodeAudio(QThread):
@@ -59,12 +59,8 @@ class AudioEngine(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.qt = QMediaPlayer(self)
-        self.qt.positionChanged.connect(lambda value: self.positionChanged.emit(value) if self.mode == 'qt' else None)
-        self.qt.durationChanged.connect(lambda value: self.durationChanged.emit(value) if self.mode == 'qt' else None)
-        self.qt.stateChanged.connect(self.qt_state)
-        self.qt.mediaStatusChanged.connect(self.qt_status)
-        self.qt.error.connect(self.qt_error)
+        self.qt = None
+        self.notify_interval = 500
         self.mode = 'qt'
         self.path = ''
         self.generation = 0
@@ -82,14 +78,39 @@ class AudioEngine(QObject):
         self.timer.timeout.connect(lambda: self.positionChanged.emit(self.position()))
 
     def setNotifyInterval(self, value):
-        self.qt.setNotifyInterval(value)
+        self.notify_interval = value
+        if self.qt: self.qt.setNotifyInterval(value)
+
+    def ensure_qt(self):
+        if self.qt is not None: return
+        from PyQt5.QtMultimedia import QMediaPlayer
+        self.qt = QMediaPlayer(self)
+        self.qt.positionChanged.connect(lambda value: self.positionChanged.emit(value) if self.mode == 'qt' else None)
+        self.qt.durationChanged.connect(lambda value: self.durationChanged.emit(value) if self.mode == 'qt' else None)
+        self.qt.stateChanged.connect(self.qt_state)
+        self.qt.mediaStatusChanged.connect(self.qt_status)
+        self.qt.error.connect(self.qt_error)
+        self.qt.setNotifyInterval(self.notify_interval)
+        self.qt.setVolume(self._volume)
+        self.qt.setMuted(self._muted)
+
+    def set_path(self, path):
+        if not path and self.qt is None:
+            self.path = ''
+            self.set_state(QMediaPlayer.StoppedState)
+            self.positionChanged.emit(0)
+            return
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtMultimedia import QMediaContent
+        self.setMedia(QMediaContent(QUrl.fromLocalFile(path)) if path else QMediaContent())
 
     def setMedia(self, content):
+        if not content.canonicalUrl().isEmpty(): self.ensure_qt()
         self.generation += 1
         for worker in self.workers: worker.requestInterruption()
         self.requested = False
         self.mode = 'switching'
-        self.qt.stop()
+        if self.qt: self.qt.stop()
         if self.audio: self.audio.stop()
         self.release_pcm()
         self.timer.stop()
@@ -98,13 +119,13 @@ class AudioEngine(QObject):
         self._error, self._message = QMediaPlayer.NoError, ''
         self.path = content.canonicalUrl().toLocalFile()
         self.mode = 'qt'
-        self.qt.setMedia(content)
+        if self.qt: self.qt.setMedia(content)
         self.set_state(QMediaPlayer.StoppedState)
         self.positionChanged.emit(0)
 
     def play(self):
         self.requested = True
-        if self.mode == 'qt': self.qt.play()
+        if self.mode == 'qt' and self.qt: self.qt.play()
         elif self.mode == 'pcm':
             if self.audio.state() == QAudio.SuspendedState:
                 self.audio.resume()
@@ -115,14 +136,14 @@ class AudioEngine(QObject):
 
     def pause(self):
         self.requested = False
-        if self.mode == 'qt': self.qt.pause()
+        if self.mode == 'qt' and self.qt: self.qt.pause()
         elif self.audio: self.audio.suspend()
         self.timer.stop()
         self.set_state(QMediaPlayer.PausedState)
 
     def stop(self):
         self.requested = False
-        if self.mode == 'qt': self.qt.stop()
+        if self.mode == 'qt' and self.qt: self.qt.stop()
         elif self.audio: self.audio.stop()
         self.pending_seek = self.offset = 0
         self.timer.stop()
@@ -170,6 +191,7 @@ class AudioEngine(QObject):
             self.pcm_path = None
 
     def accept_pcm(self, generation, path, duration):
+        from PyQt5.QtMultimedia import QAudioFormat, QAudioOutput
         if generation != self.generation:
             Path(path).unlink(missing_ok=True)
             return
@@ -215,7 +237,7 @@ class AudioEngine(QObject):
             self.mediaStatusChanged.emit(QMediaPlayer.EndOfMedia)
 
     def setPosition(self, value):
-        if self.mode == 'qt': self.qt.setPosition(value)
+        if self.mode == 'qt' and self.qt: self.qt.setPosition(value)
         else:
             self.pending_seek = max(0, min(int(value), self._duration))
             if self.mode == 'pcm':
@@ -226,13 +248,13 @@ class AudioEngine(QObject):
             self.positionChanged.emit(self.pending_seek)
 
     def position(self):
-        if self.mode == 'qt': return self.qt.position()
+        if self.mode == 'qt' and self.qt: return self.qt.position()
         if self.mode == 'pcm' and self.audio:
             return min(self._duration, self.offset + int(self.audio.processedUSecs() // 1000))
         return self.pending_seek
 
     def duration(self):
-        return self.qt.duration() if self.mode == 'qt' else self._duration
+        return self.qt.duration() if self.mode == 'qt' and self.qt else self._duration
 
     def state(self): return self._state
     def error(self): return self._error
@@ -250,12 +272,12 @@ class AudioEngine(QObject):
 
     def setVolume(self, value):
         self._volume = value
-        self.qt.setVolume(value)
+        if self.qt: self.qt.setVolume(value)
         if self.audio: self.audio.setVolume(0 if self._muted else value / 100)
 
     def setMuted(self, value):
         self._muted = value
-        self.qt.setMuted(value)
+        if self.qt: self.qt.setMuted(value)
         if self.audio: self.audio.setVolume(0 if value else self._volume / 100)
 
     def shutdown(self):

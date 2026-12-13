@@ -8,7 +8,6 @@ WeChat Official Account (微信公众号):
 '''
 import os
 import uuid
-import requests
 import copy
 import multiprocessing
 import tempfile
@@ -149,6 +148,7 @@ class DownloadWorker(QThread):
         Execute download in background thread
         Emits progress_sig during download and finished_sig when complete
         """
+        import requests
         partial_path = None
         completed_path = ''
         try:

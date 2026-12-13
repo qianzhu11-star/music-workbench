@@ -106,7 +106,17 @@ class LyricsPanel(QWidget):
         self.pending = None
         if self.worker: self.worker.requestInterruption()
 
-    def load_track(self, track):
+    def clear_track(self):
+        self.cancel()
+        self.track, self.result = None, {}
+        self.document = parse_lyrics('')
+        self.active = -1
+        self.list.clear()
+        self.status.setText('播放歌曲后显示歌词')
+        self.search_button.setEnabled(False)
+        self.more_button.setEnabled(False)
+
+    def load_track(self, track, allow_online=True):
         self.cancel()
         self.track = dict(track)
         self.closed = False
@@ -123,8 +133,8 @@ class LyricsPanel(QWidget):
         result = cached if cached.get('manual') and cached.get('text') else local or cached
         if result.get('text'):
             self.apply_result({**result, 'offset_ms': cached.get('offset_ms', 0)})
-        elif not self.online_action.isChecked():
-            self.status.setText('未找到本地歌词 · 可导入 LRC')
+        elif not self.online_action.isChecked() or not allow_online:
+            self.status.setText('播放时自动找词 · 也可导入 LRC' if not allow_online else '未找到本地歌词 · 可导入 LRC')
         elif cached.get('missing'):
             self.status.setText('暂未匹配到 · 点“找词”重试或导入 LRC')
         else:

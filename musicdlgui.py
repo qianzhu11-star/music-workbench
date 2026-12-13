@@ -25,8 +25,6 @@ def touchdir(directory):
 # Import custom modules
 from workspace_styles import get_stylesheet
 from components import SortableTableWidgetItem
-from workers import SearchWorker, DownloadWorker
-from dialogs import SettingsDialog
 from logger import (setup_logger, log_app_start, log_app_exit, log_search_start,
                    log_search_result, log_search_error, log_search_complete,
                    log_download_start, log_download_success, log_download_error,
@@ -55,6 +53,19 @@ class LocalMatchWorker(QtCore.QThread):
             self.ready.emit(self.query, [], str(exc))
 
 
+class LocalIndexWorker(QtCore.QThread):
+    ready = QtCore.pyqtSignal(list)
+
+    def __init__(self, directories):
+        super().__init__()
+        self.directories = directories
+
+    def run(self):
+        library = LocalLibrary(self.directories, auto_refresh=False)
+        library.refresh(self.isInterruptionRequested)
+        if not self.isInterruptionRequested(): self.ready.emit(library.tracks)
+
+
 class MusicdlGUI(QWidget):
     """
     Main GUI window for MusicdlGUI application
@@ -72,7 +83,8 @@ class MusicdlGUI(QWidget):
         self.remembered_checks = set(self.session.get('checked', []))
         self.results_keyword = self.session.get('keyword', '')
         self.results_restored = False
-        self.local_library = LocalLibrary(self.library_directories())
+        self.local_library = LocalLibrary(self.library_directories(), auto_refresh=False)
+        self.index_worker = None
         self.local_match_worker = None
         self.local_pending_update = False
         
@@ -127,6 +139,7 @@ class MusicdlGUI(QWidget):
         self.player_bar = PlayerBar(self.settings, self)
         library_dir = resolve_path(self.settings.get('organized_dir') or self.library_directories()[0])
         self.music_page = MusicLibraryPage(self.player_bar, library_dir)
+        self.music_page.files_removed.connect(self.refresh_library)
         self.tabs.insertTab(0, self.music_page, '我的音乐')
         self.tabs.setCurrentIndex(0)
         self.tabs.tabBar().hide()
@@ -171,7 +184,25 @@ class MusicdlGUI(QWidget):
         self.update_local_results()
         self.update_selection_count()
         self.restore_session()
-        QTimer.singleShot(0, self.music_page.refresh)
+        self.index_timer = QTimer(self)
+        self.index_timer.setSingleShot(True)
+        self.index_timer.timeout.connect(self.start_local_index)
+        self.index_timer.start(600)
+
+    def start_local_index(self):
+        self.index_worker = LocalIndexWorker(self.library_directories())
+        self.index_worker.ready.connect(self.accept_local_index)
+        self.index_worker.finished.connect(self.finish_local_index)
+        self.index_worker.start()
+
+    def accept_local_index(self, tracks):
+        if self.index_worker and not self.index_worker.isInterruptionRequested():
+            self.local_library.tracks = tracks
+            self.update_local_results()
+
+    def finish_local_index(self):
+        worker, self.index_worker = self.index_worker, None
+        if worker: worker.deleteLater()
 
     def _init_header(self, main_layout):
         """Initialize header section with title and buttons"""
@@ -339,6 +370,8 @@ class MusicdlGUI(QWidget):
             self.player_bar.set_queue([path])
 
     def refresh_library(self):
+        self.index_timer.stop()
+        if self.index_worker: self.index_worker.requestInterruption()
         self.local_library.directories = tuple(self.library_directories())
         self.local_library.refresh()
         self.update_local_results()
@@ -586,6 +619,7 @@ class MusicdlGUI(QWidget):
     
     def open_settings(self):
         """Open settings dialog"""
+        from dialogs import SettingsDialog
         dialog = SettingsDialog(self, self.settings)
         if dialog.exec_() == QDialog.Accepted:
             new_settings = dialog.get_settings()
@@ -732,6 +766,7 @@ class MusicdlGUI(QWidget):
         log_download_start(song_info['song_name'], song_info['singers'], song_info['source'])
         
         # Start background download
+        from workers import DownloadWorker
         self.download_worker = DownloadWorker(song_info, download_dir, filename, self.music_client, library_dir)
         self.download_worker.progress_sig.connect(self.update_download_progress)
         self.download_worker.finished_sig.connect(self.remember_download_result)
@@ -914,6 +949,7 @@ class MusicdlGUI(QWidget):
         log_search_start(keyword, music_sources)
         
         # Start search worker
+        from workers import SearchWorker
         self.search_worker = SearchWorker(music_sources, keyword, self.settings)
         self.search_worker.finished_sig.connect(self.handle_source_success)
         self.search_worker.error_sig.connect(self.handle_source_error)
@@ -1071,7 +1107,10 @@ class MusicdlGUI(QWidget):
             self.label_task_info.setText('正在处理任务，请等待完成后再关闭窗口')
             event.ignore()
         else:
-            if not self.music_page.shutdown():
+            self.index_timer.stop()
+            if self.index_worker: self.index_worker.requestInterruption()
+            page_stopped = self.music_page.shutdown()
+            if not page_stopped or (self.index_worker and self.index_worker.isRunning()):
                 self.label_task_info.setText('正在结束歌词请求，请稍候…')
                 QTimer.singleShot(150, self.close)
                 event.ignore()
@@ -1086,16 +1125,26 @@ class MusicdlGUI(QWidget):
             event.accept()
 
 
-def main():
+def main(instance=None):
     """Main entry point"""
     import multiprocessing
     multiprocessing.freeze_support()
+    from single_instance import SingleInstance
+    instance = instance or SingleInstance()
+    if not instance.is_primary:
+        instance.notify_existing()
+        instance.close()
+        return
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     gui = MusicdlGUI()
+    instance.attach(gui)
     gui.show()
-    exit_code = app.exec_()
+    try:
+        exit_code = app.exec_()
+    finally:
+        instance.close()
     log_app_exit()
     sys.exit(exit_code)
 

@@ -35,22 +35,24 @@ def filename_identity(path):
 
 
 class LocalLibrary:
-    def __init__(self, directories=None):
+    def __init__(self, directories=None, auto_refresh=True):
         self.directories = tuple(resolve_path(path) for path in (directories or DEFAULT_LIBRARY_DIRS))
         self.tracks = []
         self.hash_cache = {}
-        self.refresh()
+        if auto_refresh: self.refresh()
 
-    def refresh(self):
+    def refresh(self, cancelled=lambda: False):
         tracks = []
         seen_paths = set()
         for directory in self.directories:
             if not os.path.isdir(directory):
                 continue
             for root, folders, files in os.walk(directory):
+                if cancelled(): return len(self.tracks)
                 folders[:] = [name for name in folders if not name.startswith('.') and name not in
                               {'backups', 'build', 'dist', 'logs', '_internal', '__pycache__', 'node_modules'}]
                 for filename in files:
+                    if cancelled(): return len(self.tracks)
                     if os.path.splitext(filename)[1].casefold() not in AUDIO_EXTENSIONS:
                         continue
                     path = os.path.join(root, filename)

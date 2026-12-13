@@ -18,8 +18,10 @@ def run_checks(report_path):
     from PyQt5.QtCore import Qt
     from PyQt5.QtGui import QFontDatabase
     from PyQt5.QtMultimedia import QMediaPlayer
+    from playback_types import Playback
+    assert all(getattr(Playback, name) == int(getattr(QMediaPlayer, name)) for name in vars(Playback) if not name.startswith('_'))
     from PyQt5.QtTest import QTest
-    from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication, QMessageBox
     import runtime_paths
     import logger
     import musicdlgui
@@ -47,6 +49,8 @@ def run_checks(report_path):
             log_dir.mkdir(exist_ok=True)
             logger.get_log_directory = lambda: str(log_dir)
             w = musicdlgui.MusicdlGUI()
+            assert w.player_bar.player.qt is None
+            assert w.index_worker is None and not w.local_library.tracks
             w.show()
             assert w.tabs.currentIndex() == 0 and w.tabs.tabText(0) == '我的音乐'
             assert w.navigation.button(0).isChecked() and w.tabs.tabBar().isHidden()
@@ -267,6 +271,79 @@ def run_checks(report_path):
             report['checks'].append('real background worker cancellation on rapid track changes and close; transient network failure preserves cache')
             report['checks'].append('left library/right lyrics at both sizes and themes; mock online cache, import, stale-response rejection and offline switch verified')
             report['checks'].append('library scans metadata and exposes playback in separate tab')
+            import shutil
+            from file_actions import deletion_plan
+            phone = root / 'phone'
+            phone.mkdir(exist_ok=True)
+            exact = phone / 'renamed-copy.flac'
+            shutil.copy2(flac, exact)
+            different = phone / flac.name
+            different.write_bytes(b'x' * flac.stat().st_size)
+            plan = deletion_plan(str(flac), str(music), str(phone))
+            assert {Path(item['path']) for item in plan} == {flac, exact}
+            with patch.object(w.music_page, 'execute_delete') as delete_action, patch('music_player.QMessageBox.exec_', return_value=QMessageBox.No):
+                w.music_page.confirm_delete(plan)
+                delete_action.assert_not_called()
+            assert flac.exists() and exact.exists()
+            def recycle_fixture(items, *args):
+                for item in items: Path(item['path']).unlink()
+            with patch('file_actions.recycle_plan', side_effect=recycle_fixture) as recycled:
+                w.player_bar.set_queue([str(flac)], autoplay=False)
+                w.music_page.execute_delete(plan)
+                assert recycled.call_count == 1
+            wait_for(lambda: w.music_page.worker is None and w.local_match_worker is None)
+            assert not flac.exists() and not exact.exists() and different.exists()
+            assert not w.player_bar.queue and w.music_page.lyrics.track is None
+            assert 'last_track' not in w.settings
+            report['checks'].append('delete cancellation keeps files; confirmed removal includes renamed identical phone copy but preserves same-name different content and releases playback')
+            import subprocess, sys, uuid
+            from single_instance import SingleInstance
+            namespace = 'MusicWorkbench.Test.' + uuid.uuid4().hex
+            # The offscreen Qt platform has no real HWND. Use an invisible native
+            # test window for the marker/IPC checks without flashing a user window.
+            import ctypes
+            from ctypes import wintypes
+            native = ctypes.WinDLL('user32')
+            native.CreateWindowExW.argtypes = [wintypes.DWORD,wintypes.LPCWSTR,wintypes.LPCWSTR,wintypes.DWORD,
+                ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,wintypes.HWND,wintypes.HMENU,wintypes.HINSTANCE,ctypes.c_void_p]
+            native.CreateWindowExW.restype = wintypes.HWND
+            native.DestroyWindow.argtypes = [wintypes.HWND]
+            hidden_hwnd = native.CreateWindowExW(0,'STATIC','MusicWorkbench isolated test',0,0,0,1,1,None,None,None,None)
+            assert hidden_hwnd
+            command = [sys.executable]
+            if not getattr(sys, 'frozen', False): command.append(str(Path(__file__).with_name('launch_music.py')))
+            with SingleInstance(namespace) as owner:
+                assert owner.is_primary
+                children = []
+                for number in range(3):
+                    probe_report = root / f'instance-{number}.json'
+                    child = subprocess.Popen(command + ['--instance-check', namespace, str(probe_report)], creationflags=subprocess.CREATE_NO_WINDOW)
+                    children.append((child, probe_report))
+                wait_for(lambda: all(child.poll() is not None for child, _ in children), timeout=60)
+                for child, probe_report in children:
+                    assert child.returncode == 0
+                    result = read_json(probe_report)
+                    assert not result['primary'] and not result['qt_loaded'] and not result['download_loaded']
+                # A second launch happened before a window was attached: its event must not be lost.
+                w.showMaximized()
+                w.showMinimized()
+                with patch.object(owner, 'activate', wraps=owner.activate) as activated, patch.object(w, 'winId', return_value=hidden_hwnd):
+                    owner.attach(w)
+                    wait_for(lambda: activated.call_count >= 1)
+                    assert not w.isMinimized()
+                    assert w.windowState() & Qt.WindowMaximized
+                    # A launch after attachment must find the same native marker.
+                    probe_report = root / 'instance-attached.json'
+                    child = subprocess.Popen(command + ['--instance-check', namespace, str(probe_report)], creationflags=subprocess.CREATE_NO_WINDOW)
+                    wait_for(lambda: child.poll() is not None and activated.call_count >= 2, timeout=60)
+                    assert read_json(probe_report)['primary'] is False
+            native.DestroyWindow(hidden_hwnd)
+            crash_report = root / 'crash-instance.json'
+            child = subprocess.Popen(command + ['--instance-check', namespace, str(crash_report), '--crash'], creationflags=subprocess.CREATE_NO_WINDOW)
+            wait_for(lambda: child.poll() is not None, timeout=60)
+            assert read_json(crash_report)['primary']
+            with SingleInstance(namespace) as recovered: assert recovered.is_primary
+            report['checks'].append('three independent launches refuse extra UI before Qt import; queued activation restores maximized window; crash leaves no stale lock')
             wait_for(lambda: w.local_match_worker is None)
             w.close()
             report['passed'] = True
